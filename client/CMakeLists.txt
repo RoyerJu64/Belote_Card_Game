@@ -9,20 +9,32 @@ FetchContent_Declare(raylib
     GIT_TAG 5.0
     GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(raylib)
+# The baked lighting ships as JPEG, which raylib leaves out by default.
+target_compile_definitions(raylib PRIVATE SUPPORT_FILEFORMAT_JPG=1)
 
 add_executable(belote_client
     src/NetworkClient.cpp
     src/ClientState.cpp
     src/Ui.cpp
-    src/CardRenderer.cpp
+    src/DevScript.cpp
+    src/TableView.cpp
+    src/gfx/Assets.cpp
+    src/gfx/Renderer.cpp
     src/scenes/MainMenuScene.cpp
     src/scenes/LobbyScene.cpp
     src/scenes/GameScene.cpp
     src/main.cpp)
 
 target_include_directories(belote_client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
+# Models, textures, shaders and fonts are linked in: the game stays one file.
+include(cmake/EmbedAssets.cmake)
+embed_assets(belote_client ${CMAKE_CURRENT_SOURCE_DIR}/assets)
 target_link_libraries(belote_client
     PRIVATE cardgame::common cardgame::protocol asio_standalone raylib)
+# raymath.h is header-only C: keep its warnings out of ours.
+target_include_directories(belote_client SYSTEM PRIVATE
+    $<TARGET_PROPERTY:raylib,INTERFACE_INCLUDE_DIRECTORIES>)
 target_compile_features(belote_client PRIVATE cxx_std_20)
 
 # Warnings on our own code only — raylib headers are included as system headers.

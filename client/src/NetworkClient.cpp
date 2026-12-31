@@ -12,6 +12,9 @@ NetworkClient::NetworkClient() : socket_{io_}, resolver_{io_} {}
 void NetworkClient::connect(const std::string& host, const std::string& port) {
     state_ = ConnState::Connecting;
     error_.clear();
+    inbox_.clear(); // nothing from a previous connection may leak into this one
+    outbox_.clear();
+    incoming_.clear();
     resolver_.async_resolve(host, port,
                             [this](std::error_code ec, asio::ip::tcp::resolver::results_type eps) {
                                 if (ec) {
@@ -69,6 +72,9 @@ void NetworkClient::close() {
 }
 
 void NetworkClient::fail(const std::string& reason) {
+    if (state_ == ConnState::Closed) {
+        return; // we hung up ourselves: the aborted read is not an error
+    }
     error_ = reason;
     state_ = ConnState::Failed;
     std::error_code ignored;

@@ -1,34 +1,31 @@
 #include "cardgame/client/scenes/GameScene.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <optional>
+#include <string>
 
 #include "raylib.h"
 
-#include "cardgame/client/CardRenderer.hpp"
 #include "cardgame/client/Ui.hpp"
 #include "cardgame/engine/Bidding.hpp" // BidAction::Kind
 #include "cardgame/engine/GameTable.hpp" // GamePhase
 #include "cardgame/engine/Player.hpp"
 #include "cardgame/engine/Trick.hpp"
 #include "cardgame/games/belote/BeloteRules.hpp"
-#include "cardgame/games/coinche/CoincheBidding.hpp" // isCoincheRung, kCoincheCapot
+#include "cardgame/games/coinche/CoincheBidding.hpp" // kCoincheCapot
 #include "cardgame/net/Messages.hpp"
 
 namespace cardgame::client {
 
-namespace {
+using namespace ui;
 
-constexpr float kCardW = CardRenderer::kWidth;
-constexpr float kCardH = CardRenderer::kHeight;
+namespace {
 
 // Recomputes the legal cards in the local hand using the SHARED rules, exactly
 // like the server would. Purely for UI feedback — the server remains the source
 // of truth and re-validates every move.
-std::vector<bool> computeLegal(const ClientState& s) {
-    std::vector<bool> legal(s.hand.size(), false);
-    if (!s.myTurn()) {
-        return legal;
-    }
+std::vector<Card> computeLegal(const ClientState& s) {
     const BeloteRules rules;
     std::vector<Player> players;
     players.reserve(4);
@@ -43,336 +40,389 @@ std::vector<bool> computeLegal(const ClientState& s) {
     }
 
     const GameView view{players, trick, s.trump, s.yourSeat};
-    for (std::size_t i = 0; i < s.hand.size(); ++i) {
-        legal[i] = rules.isLegalPlay(view, s.hand[i]);
+    std::vector<Card> legal;
+    for (const Card& c : s.hand) {
+        if (rules.isLegalPlay(view, c)) {
+            legal.push_back(c);
+        }
     }
     return legal;
 }
 
-// ASCII suit name (the default raylib font has no ♣♦♥♠ glyphs).
-const char* suitName(Suit suit) {
-    switch (suit) {
-        case Suit::Clubs:    return "Trefle";
-        case Suit::Diamonds: return "Carreau";
-        case Suit::Hearts:   return "Coeur";
-        case Suit::Spades:   return "Pique";
-        default:             return "-";
+std::string nameOf(const ClientState& s, int seat) {
+    if (seat == s.yourSeat) {
+        return "Vous";
     }
+    const std::string& n = s.names[static_cast<std::size_t>(seat % 4)];
+    return n.empty() ? "Joueur " + std::to_string(seat + 1) : n;
 }
 
-// Where a trick card sits, by the player's seat relative to "you" (bottom).
-Vector2 trickSlot(int relative, float cx, float cy) {
-    switch (relative) {
-        case 0:  return {cx - kCardW / 2, cy + 64};        // you (bottom)
-        case 1:  return {cx - 170, cy - kCardH / 2};       // left
-        case 2:  return {cx - kCardW / 2, cy - 176};       // top
-        default: return {cx + 94, cy - kCardH / 2};        // right
-    }
+std::string valueName(int value) { return value >= kCoincheCapot ? "Capot" : std::to_string(value); }
+
+void sendBid(AppContext& ctx, BidAction::Kind kind, Suit suit = Suit::None, int value = 0) {
+    ctx.net.send(net::pack(net::BidMsg{.kind = static_cast<std::uint8_t>(kind),
+                                       .suit = static_cast<std::uint8_t>(suit),
+                                       .value = value}));
+}
+
+float smooth(float from, float to, float speed) {
+    return to + (from - to) * std::exp(-speed * std::min(GetFrameTime(), 0.05f));
+}
+
+/// Suit button for the auction: a big pip over its name.
+bool suitTile(Suit s, Rectangle r, bool selected) {
+    const bool hit = tile(r, selected);
+    ui::suit(s, r.x + r.width / 2, r.y + r.height * 0.40f, r.height * 0.50f);
+    text(suitName(s), r.x + r.width / 2, r.y + r.height - 31, 21, theme::kTextDim, Face::Medium, Align::Center);
+    return hit;
 }
 
 } // namespace
 
-float GameScene::handCardX(int index, int count) const {
-    const float w = static_cast<float>(GetScreenWidth());
-    const float spacing = std::min(kCardW + 12.0f, (w - 160.0f) / static_cast<float>(std::max(1, count)));
-    const float totalW = spacing * static_cast<float>(count - 1) + kCardW;
-    return w / 2.0f - totalW / 2.0f + static_cast<float>(index) * spacing;
-}
-
 void GameScene::run(AppContext& ctx) {
     ClientState& s = ctx.state;
-    if (s.bidding()) {
-        runBidding(ctx);
-        return;
-    }
-    legal_ = computeLegal(s);
+    dt_ = static_cast<float>(ctx.table.now() - lastNow_);
+    lastNow_ = ctx.table.now();
+    waiting_ = std::max(0.0f, waiting_ - dt_);
 
-    const float w = static_cast<float>(GetScreenWidth());
-    const float h = static_cast<float>(GetScreenHeight());
-    const float cx = w / 2.0f;
-    const float cy = h / 2.0f - 20.0f;
+    playHand(ctx);
+    drawPlayers(ctx);
+    drawContract(s);
+    drawScores(ctx);
+    drawAuction(ctx);
 
-    // ---- Header: trump + contract + scores ----
-    CardRenderer::drawTrumpBadge(s.trump, 24, 20);
-    if (s.contractTaker != 0xFF) {
-        const char* mult = s.contractMult == 4 ? "  x4" : (s.contractMult == 2 ? "  x2" : "");
-        if (s.mode == 1) {
-            DrawText(TextFormat("Contrat %d %s (S%d)%s", s.contractValue, suitName(s.contractSuit),
-                                s.contractTaker, mult),
-                     24, 86, 16, ui::theme::kTextDim);
-        } else {
-            DrawText(TextFormat("Pris par S%d%s", s.contractTaker, mult), 24, 86, 16,
-                     ui::theme::kTextDim);
-        }
-    }
-    DrawText(TextFormat("Équipe A : %d", s.scoreA), static_cast<int>(w) - 220, 24, 22,
-             ui::theme::kText);
-    DrawText(TextFormat("Équipe B : %d", s.scoreB), static_cast<int>(w) - 220, 52, 22,
-             ui::theme::kText);
-
-    // ---- Opponents (relative seats 1=left, 2=top, 3=right) ----
-    const auto& names = s.names;
-    const auto& counts = s.handCounts;
-    for (int rel = 1; rel <= 3; ++rel) {
-        const int seat = (s.yourSeat + rel) % 4;
-        const bool active = s.currentPlayer == seat &&
-                            s.phase == static_cast<std::uint8_t>(GamePhase::Playing);
-        const char* nm = names[static_cast<std::size_t>(seat)].empty()
-                             ? "—"
-                             : names[static_cast<std::size_t>(seat)].c_str();
-        float lx = 0;
-        float ly = 0;
-        if (rel == 1) { lx = 24; ly = cy - 120; }
-        else if (rel == 2) { lx = cx - 60; ly = 96; }
-        else { lx = w - 200; ly = cy - 120; }
-
-        DrawText(nm, static_cast<int>(lx), static_cast<int>(ly), 20,
-                 active ? ui::theme::kAccent : ui::theme::kText);
-        // Card backs to convey how many cards remain.
-        const int n = counts[static_cast<std::size_t>(seat)];
-        for (int k = 0; k < n; ++k) {
-            CardRenderer::drawBack(lx + static_cast<float>(k) * 14.0f, ly + 26.0f, 34, 50);
-        }
-    }
-
-    // ---- Current trick ----
-    for (const PlayedCard& pc : s.trick) {
-        const int rel = (pc.player - s.yourSeat + 4) % 4;
-        const Vector2 slot = trickSlot(rel, cx, cy);
-        CardRenderer::drawCard(pc.card, slot.x, slot.y, false, pc.card.suit() == s.trump);
-    }
-
-    // ---- Your hand ----
-    const int count = static_cast<int>(s.hand.size());
-    const float baseY = h - kCardH - 24.0f;
-    for (int i = 0; i < count; ++i) {
-        const bool ok = i < static_cast<int>(legal_.size()) && legal_[static_cast<std::size_t>(i)];
-        const float y = ok ? baseY - 18.0f : baseY;
-        CardRenderer::drawCard(s.hand[static_cast<std::size_t>(i)], handCardX(i, count), y, ok,
-                               s.hand[static_cast<std::size_t>(i)].suit() == s.trump);
-    }
-
-    // ---- Play a card on click (front-most legal card under the cursor) ----
-    if (s.myTurn() && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-        const Vector2 mouse = GetMousePosition();
-        for (int i = count - 1; i >= 0; --i) {
-            if (i >= static_cast<int>(legal_.size()) || !legal_[static_cast<std::size_t>(i)]) {
-                continue;
-            }
-            const Rectangle rect{handCardX(i, count), baseY - 18.0f, kCardW, kCardH};
-            if (CheckCollisionPointRec(mouse, rect)) {
-                ctx.net.send(
-                    net::pack(net::PlayCardMsg{.card = s.hand[static_cast<std::size_t>(i)]}));
-                break;
-            }
-        }
-    }
-
-    // ---- Auto-play (demo/test): after a short pause, play the first legal card ----
-    if (ctx.autoPlay && s.myTurn()) {
-        constexpr float kAutoDelay = 0.6f; // seconds, so the table stays watchable
-        autoTimer_ += GetFrameTime();
-        if (autoTimer_ >= kAutoDelay) {
-            autoTimer_ = 0.0f;
-            for (int i = 0; i < count; ++i) {
-                if (i < static_cast<int>(legal_.size()) && legal_[static_cast<std::size_t>(i)]) {
-                    ctx.net.send(
-                        net::pack(net::PlayCardMsg{.card = s.hand[static_cast<std::size_t>(i)]}));
-                    break;
-                }
-            }
-        }
-    } else {
-        autoTimer_ = 0.0f;
-    }
-
-    // ---- Turn / status banner ----
-    if (s.phase == static_cast<std::uint8_t>(GamePhase::Playing)) {
-        const char* banner = s.myTurn() ? "A vous de jouer" : "En attente des autres joueurs...";
-        ui::drawCentered(banner, cx, baseY - 56.0f, 22,
-                         s.myTurn() ? ui::theme::kAccent : ui::theme::kTextDim);
-    }
-
-    // ---- Event log ----
-    for (std::size_t i = 0; i < s.log.size(); ++i) {
-        DrawText(s.log[i].c_str(), 24, static_cast<int>(h) - 150 + static_cast<int>(i) * 18, 14,
-                 ui::theme::kTextDim);
-    }
     if (!s.status.empty()) {
-        ui::drawCentered(s.status.c_str(), cx, 64, 16, Color{220, 150, 90, 255});
+        const float w = textWidth(s.status, 24) + 60;
+        panel({ui::width() / 2 - w / 2, 640, w, 54}, 14);
+        text(s.status, ui::width() / 2, 654, 24, theme::kWarning, Face::Book, Align::Center);
     }
+    drawRoundResult(ctx);
+    drawMatchOver(ctx);
 
-    // ---- Match-over overlay ----
-    if (s.matchOver) {
-        DrawRectangle(0, 0, static_cast<int>(w), static_cast<int>(h), Color{0, 0, 0, 170});
-        ui::drawCentered(TextFormat("Equipe %s remporte la partie !", s.winningTeam == 0 ? "A" : "B"),
-                         cx, 300, 36, ui::theme::kAccent);
-        ui::drawCentered(TextFormat("%d  /  %d", s.scoreA, s.scoreB), cx, 356, 24,
-                         ui::theme::kText);
-        if (ui::button(Rectangle{cx - 110, 410, 220, 48}, "Retour au menu")) {
-            ctx.net.close();
-            s = ClientState{}; // forget this match before reconnecting
+    if (ctx.net.state() == ConnState::Failed) {
+        panel({ui::width() / 2 - 300, 420, 600, 210}, 24, 1.0f, true);
+        text("Connexion perdue", ui::width() / 2, 448, 44, theme::kText, Face::Title, Align::Center);
+        if (button({ui::width() / 2 - 150, 536, 300, 60}, "Retour au menu", true, Style::Primary)) {
+            s = ClientState{};
+            ctx.table.reset();
             ctx.next = SceneId::MainMenu;
         }
     }
 }
 
-void GameScene::drawHand(const ClientState& s) const {
-    const float h = static_cast<float>(GetScreenHeight());
-    const int count = static_cast<int>(s.hand.size());
-    const float baseY = h - kCardH - 24.0f;
-    for (int i = 0; i < count; ++i) {
-        CardRenderer::drawCard(s.hand[static_cast<std::size_t>(i)], handCardX(i, count), baseY,
-                               false, s.hand[static_cast<std::size_t>(i)].suit() == s.trump);
+void GameScene::playHand(AppContext& ctx) {
+    ClientState& s = ctx.state;
+    const bool turn = s.myTurn() && ctx.table.settled() && waiting_ <= 0.0f && !s.matchOver;
+    if (!turn) {
+        ctx.table.setPlayable(nullptr);
+        ctx.table.setHovered(pointerBusy() ? std::nullopt : ctx.table.pick(input().mouse));
+        autoTimer_ = s.myBidTurn() ? autoTimer_ : 0.0f;
+        return;
+    }
+    legal_ = computeLegal(s);
+    ctx.table.setPlayable(&legal_);
+
+    const auto play = [&](const Card& card) {
+        ctx.net.send(net::pack(net::PlayCardMsg{.card = card}));
+        waiting_ = 1.5f; // re-enabled earlier by the next snapshot's animation
+    };
+    const auto picked = pointerBusy() ? std::nullopt : ctx.table.pick(input().mouse);
+    ctx.table.setHovered(picked);
+    if (picked && input().pressed && std::find(legal_.begin(), legal_.end(), *picked) != legal_.end()) {
+        play(*picked);
+        return;
+    }
+    if (ctx.autoPlay && !legal_.empty()) {
+        autoTimer_ += dt_;
+        if (autoTimer_ >= 0.6f) {
+            autoTimer_ = 0.0f;
+            play(legal_.front());
+        }
     }
 }
 
-void GameScene::runBidding(AppContext& ctx) {
+void GameScene::drawScores(const AppContext& ctx) {
+    const ClientState& s = ctx.state;
+    const int us = s.yourSeat % 2;
+    const float goal[2] = {static_cast<float>(us == 0 ? s.scoreA : s.scoreB),
+                           static_cast<float>(us == 0 ? s.scoreB : s.scoreA)};
+    // The snapshot already holds the new total while the last trick is still on
+    // the table: do not spoil it.
+    const bool reveal = ctx.table.settled() || ctx.table.roundResult() || s.bidding();
+    for (std::size_t i = 0; i < 2; ++i) {
+        if (reveal) {
+            shownScore_[i] = std::fabs(shownScore_[i] - goal[i]) < 0.6f ? goal[i] : smooth(shownScore_[i], goal[i], 4.0f);
+        }
+    }
+    const float x = ui::width() - 330;
+    panel({x, 28, 300, 128});
+    DrawRectangleRec({px(x + 150), px(50), std::max(1.0f, px(1.4f)), px(84)}, theme::kGoldDim);
+    const char* names[2] = {"NOUS", "EUX"};
+    for (int i = 0; i < 2; ++i) {
+        const float cx = x + 75 + 150 * static_cast<float>(i);
+        label(names[i], cx, 48, 18, i == 0 ? theme::kGold : theme::kTextDim, Align::Center);
+        text(std::to_string(static_cast<int>(std::lround(shownScore_[static_cast<std::size_t>(i)]))), cx, 72, 54,
+             theme::kText, Face::Title, Align::Center);
+    }
+}
+
+void GameScene::drawContract(const ClientState& s) {
+    if (s.contractTaker == 0xFF) {
+        return;
+    }
+    panel({30, 28, 330, 128});
+    ui::suit(s.contractSuit, 92, 92, 66);
+    const std::string head = s.mode == 1 ? valueName(s.contractValue) + " " + suitName(s.contractSuit)
+                                         : suitName(s.contractSuit);
+    text(head, 142, 50, 36, theme::kText, Face::Title);
+    std::string sub = s.contractTaker == s.yourSeat ? "Vous avez pris" : "Pris par " + nameOf(s, s.contractTaker);
+    if (s.mode == 1) {
+        sub = s.contractTaker == s.yourSeat ? "Votre contrat" : "Contrat de " + nameOf(s, s.contractTaker);
+    }
+    text(sub, 143, 98, 22, theme::kTextDim);
+    if (s.contractMult > 1) {
+        const char* tag = s.contractMult == 4 ? "SURCOINCHÉ ×4" : "COINCHÉ ×2";
+        const float w = s.contractMult == 4 ? 200.0f : 160.0f;
+        DrawRectangleRounded({px(30), px(166), px(w), px(38)}, 0.5f, 8, {150, 36, 42, 240});
+        label(tag, 30 + w / 2, 175, 18, theme::kText, Align::Center);
+    }
+}
+
+void GameScene::drawPlayers(const AppContext& ctx) {
+    const ClientState& s = ctx.state;
+    const bool playing = s.phase == static_cast<std::uint8_t>(GamePhase::Playing);
+    for (int r = 0; r < 4; ++r) {
+        const int seat = (s.yourSeat + r) % 4;
+        const auto idx = static_cast<std::size_t>(seat);
+        const bool active = !s.matchOver && ((playing && s.currentPlayer == seat) || (s.bidding() && s.bidder == seat));
+        active_[idx] = smooth(active_[idx], active ? 1.0f : 0.0f, 10.0f);
+
+        float cx = 0;
+        float y = 0;
+        if (r == 0) {
+            cx = ui::width() / 2;
+            y = 752;
+        } else {
+            const Vector2 a = ctx.table.anchor(r);
+            cx = std::clamp(a.x / scale(), 120.0f, ui::width() - 120.0f);
+            y = std::max(14.0f, a.y / scale() - 56);
+        }
+
+        const auto& bubble = ctx.table.bubble(seat);
+        if (r > 0) {
+            const std::string name = nameOf(s, seat);
+            const float w = std::max(120.0f, textWidth(name, 25, Face::Medium) + 48);
+            const Rectangle plate{cx - w / 2, y, w, 44};
+            if (active_[idx] > 0.02f) {
+                const float pulse = 0.75f + 0.25f * std::sin(static_cast<float>(ctx.table.now()) * 5.0f);
+                for (int k = 1; k <= 4; ++k) {
+                    const auto e = static_cast<float>(k) * 4.0f;
+                    DrawRectangleRounded({px(plate.x - e), px(plate.y - e), px(w + 2 * e), px(44 + 2 * e)}, 1.0f, 10,
+                                         fade(theme::kGold, 0.10f * active_[idx] * pulse));
+                }
+            }
+            DrawRectangleRounded({px(plate.x), px(plate.y), px(w), px(44)}, 1.0f, 10, theme::kPanel);
+            DrawRectangleRoundedLines({px(plate.x), px(plate.y), px(w), px(44)}, 1.0f, 10, std::max(1.0f, px(1.6f)),
+                                      fade(theme::kGold, 0.3f + 0.7f * active_[idx]));
+            text(name, cx, y + 8, 25, theme::kText, Face::Medium, Align::Center);
+        } else if (active && ctx.table.settled() && playing) {
+            const float o = active_[idx];
+            DrawRectangleRounded({px(cx - 124), px(692), px(248), px(48)}, 1.0f, 10, fade(theme::kPanel, o));
+            text("À vous de jouer", cx, 700, 28, fade(theme::kGold, o), Face::Medium, Align::Center);
+        }
+
+        if (bubble.since >= 0.0) {
+            const auto age = static_cast<float>(ctx.table.now() - bubble.since);
+            const float in = std::clamp(age * 6.0f, 0.0f, 1.0f);
+            const float size = bubble.pass ? 25.0f : 34.0f;
+            const float opacity = bubble.pass ? in * std::clamp(4.0f - age, 0.72f, 0.95f) : in;
+            const bool pip = bubble.suit != Suit::None;
+            const Face face = bubble.pass ? Face::Book : Face::Title;
+            const float tw = textWidth(bubble.text, size, face);
+            const float w = tw + (pip ? 46.0f : 0.0f) + 44;
+            const float h = size + 26;
+            const float by = (r == 0 ? 690.0f : y + 52) + 10.0f * (1.0f - in);
+            const float bx = r == 0 ? cx - 420 : cx;
+            DrawRectangleRounded({px(bx - w / 2), px(by), px(w), px(h)}, 0.55f, 10, fade({247, 241, 227, 255}, opacity));
+            const Color ink = fade({34, 26, 22, 255}, opacity);
+            text(bubble.text, bx - w / 2 + 22, by + 12, size, ink, face);
+            if (pip) {
+                const float ix = bx + w / 2 - 38;
+                const bool red = bubble.suit == Suit::Hearts || bubble.suit == Suit::Diamonds;
+                DrawTexturePro(ctx.renderer.suitIcons(), {256.0f * static_cast<float>(bubble.suit), 0, 256, 256},
+                               {px(ix - 15), px(by + h / 2 - 15), px(30), px(30)}, {0, 0}, 0,
+                               fade(red ? Color{182, 32, 44, 255} : Color{26, 26, 32, 255}, opacity));
+            }
+        }
+    }
+}
+
+void GameScene::drawAuction(AppContext& ctx) {
     ClientState& s = ctx.state;
-    const float w = static_cast<float>(GetScreenWidth());
-    const float cx = w / 2.0f;
-
-    auto sendBid = [&](BidAction::Kind kind, Suit suit = Suit::None, int value = 0) {
-        ctx.net.send(net::pack(net::BidMsg{.kind = static_cast<std::uint8_t>(kind),
-                                           .suit = static_cast<std::uint8_t>(suit),
-                                           .value = value}));
-    };
-
-    // ---- Header ----
-    ui::drawCentered(s.mode == 1 ? "Encheres - Coinche" : "Encheres - Belote", cx, 30, 28,
-                     ui::theme::kAccent);
-    DrawText(TextFormat("Équipe A : %d", s.scoreA), static_cast<int>(w) - 220, 24, 20,
-             ui::theme::kText);
-    DrawText(TextFormat("Équipe B : %d", s.scoreB), static_cast<int>(w) - 220, 50, 20,
-             ui::theme::kText);
-
-    // ---- Seats + active bidder ----
-    for (int seat = 0; seat < 4; ++seat) {
-        const bool active = seat == s.bidder;
-        DrawText(TextFormat("S%d %s", seat, s.names[static_cast<std::size_t>(seat)].c_str()),
-                 24 + seat * 230, 70, 18, active ? ui::theme::kAccent : ui::theme::kTextDim);
-    }
-
-    // ---- Retourne (Belote) ----
-    if (s.hasUpcard) {
-        ui::drawCentered("Retourne", cx, 116, 16, ui::theme::kTextDim);
-        CardRenderer::drawCard(s.upcard, cx - kCardW / 2.0f, 136, false,
-                               s.upcard.suit() == s.contractSuit);
-    }
-
-    // ---- Standing contract ----
-    if (s.contractTaker != 0xFF) {
-        const char* mult = s.contractMult == 4 ? "  SURCOINCHE"
-                                               : (s.contractMult == 2 ? "  COINCHE" : "");
-        const char* txt = s.mode == 1
-                              ? TextFormat("Contrat : %d %s  par S%d%s", s.contractValue,
-                                           suitName(s.contractSuit), s.contractTaker, mult)
-                              : TextFormat("Pris : %s  par S%d%s", suitName(s.contractSuit),
-                                           s.contractTaker, mult);
-        ui::drawCentered(txt, cx, 300, 20, ui::theme::kText);
-    } else {
-        ui::drawCentered("Personne n'a encore pris", cx, 300, 18, ui::theme::kTextDim);
-    }
-
-    // ---- Turn indicator ----
-    ui::drawCentered(s.myBidTurn() ? "A vous d'encherir"
-                                   : TextFormat("Au tour de %s",
-                                                s.names[static_cast<std::size_t>(s.bidder)].c_str()),
-                     cx, 338, 22, s.myBidTurn() ? ui::theme::kAccent : ui::theme::kTextDim);
-
-    drawHand(s);
-
-    if (!s.status.empty()) {
-        ui::drawCentered(s.status.c_str(), cx, 64, 16, Color{220, 150, 90, 255});
-    }
-
-    if (!s.myBidTurn()) {
+    const bool open = s.myBidTurn() && ctx.table.settled() && waiting_ <= 0.0f;
+    auction_ = open ? smooth(auction_, 1.0f, 12.0f) : 0.0f;
+    if (!open) {
         return;
     }
 
     // ---- Auto mode: pass after a short pause (bots take on strong hands) ----
     if (ctx.autoPlay) {
-        autoTimer_ += GetFrameTime();
+        autoTimer_ += dt_;
         if (autoTimer_ >= 0.6f) {
             autoTimer_ = 0.0f;
-            sendBid(BidAction::Kind::Pass);
+            waiting_ = 1.5f;
+            sendBid(ctx, BidAction::Kind::Pass);
         }
         return;
     }
 
-    // ---- Bid panel ----
-    const float py = 380.0f;
-    const bool mine = (s.contractTaker % 2) == (s.yourSeat % 2);
+    const auto bid = [&](BidAction::Kind kind, Suit suit = Suit::None, int value = 0) {
+        waiting_ = 1.5f;
+        sendBid(ctx, kind, suit, value);
+    };
+    const float cx = ui::width() / 2;
+    const float slide = 26.0f * (1.0f - auction_);
 
     if (s.mode == 0) {
-        // Belote: take a suit (round 0 = the retourne suit; round 1 = any other).
+        const Suit up = s.upcard.suit();
         if (s.auctionRound == 0) {
-            if (ui::button(Rectangle{cx - 220, py, 205, 46},
-                           TextFormat("Prendre %s", suitName(s.upcard.suit())))) {
-                sendBid(BidAction::Kind::Take, s.upcard.suit());
+            const float y = 566 + slide;
+            panel({cx - 310, y, 620, 150}, 22, auction_, true);
+            label("PRENEZ-VOUS À LA RETOURNE ?", cx, y + 24, 19, theme::kTextDim, Align::Center);
+            if (button({cx - 282, y + 62, 330, 62}, std::string{"Prendre à "} + suitName(up), true, Style::Primary, 28)) {
+                bid(BidAction::Kind::Take, up);
             }
-            if (ui::button(Rectangle{cx + 15, py, 205, 46}, "Passer")) {
-                sendBid(BidAction::Kind::Pass);
+            if (button({cx + 66, y + 62, 216, 62}, "Passer", true, Style::Secondary, 28)) {
+                bid(BidAction::Kind::Pass);
             }
         } else {
+            const float y = 540 + slide;
+            panel({cx - 350, y, 700, 190}, 22, auction_, true);
+            label("DEUXIÈME TOUR : UNE AUTRE COULEUR ?", cx, y + 22, 19, theme::kTextDim, Align::Center);
             int slot = 0;
             for (const Suit suit : kOrdinarySuits) {
-                if (suit == s.upcard.suit()) {
+                if (suit == up) {
                     continue;
                 }
-                if (ui::button(Rectangle{cx - 250 + static_cast<float>(slot) * 130, py, 120, 44},
-                               suitName(suit))) {
-                    sendBid(BidAction::Kind::Take, suit);
+                if (suitTile(suit, {cx - 322 + static_cast<float>(slot) * 144, y + 54, 132, 112}, false)) {
+                    bid(BidAction::Kind::Take, suit);
                 }
                 ++slot;
             }
-            if (ui::button(Rectangle{cx - 70, py + 56, 140, 42}, "Passer")) {
-                sendBid(BidAction::Kind::Pass);
+            if (button({cx + 122, y + 54, 200, 112}, "Passer", true, Style::Secondary, 28)) {
+                bid(BidAction::Kind::Pass);
             }
         }
         return;
     }
 
-    // Coinche: pick suit + value, then announce / pass / coincher.
+    // ---- Coinche: pick suit + value, then announce / pass / coincher ----
+    const bool taken = s.contractTaker != 0xFF;
+    const bool ours = taken && (s.contractTaker % 2) == (s.yourSeat % 2);
+    const int floor = taken ? std::min(s.contractValue + 10, kCoincheCapot) : 80;
+    if (bidValue_ < floor) {
+        bidValue_ = floor > 160 ? kCoincheCapot : floor;
+    }
+    const float y = 452 + slide;
+    panel({cx - 400, y, 800, 282}, 22, auction_, true);
     int slot = 0;
     for (const Suit suit : kOrdinarySuits) {
-        const Rectangle r{cx - 230 + static_cast<float>(slot) * 116, py, 108, 40};
-        if (ui::button(r, suitName(suit))) {
+        if (suitTile(suit, {cx - 372 + static_cast<float>(slot) * 106, y + 28, 96, 112}, bidSuit_ == suit)) {
             bidSuit_ = suit;
-        }
-        if (bidSuit_ == suit) {
-            DrawRectangleLinesEx(r, 3.0f, ui::theme::kAccent);
         }
         ++slot;
     }
-
-    if (ui::button(Rectangle{cx - 230, py + 52, 50, 40}, "-")) {
-        bidValue_ = std::max(80, (bidValue_ >= kCoincheCapot ? 160 : bidValue_) - 10);
+    const float vx = cx + 72;
+    if (button({vx, y + 28, 60, 112}, "−", bidValue_ > floor, Style::Secondary, 40)) {
+        bidValue_ = bidValue_ >= kCoincheCapot ? 160 : bidValue_ - 10;
     }
-    ui::drawCentered(bidValue_ >= kCoincheCapot ? "Capot" : TextFormat("%d", bidValue_), cx - 110,
-                     py + 58, 24, ui::theme::kText);
-    if (ui::button(Rectangle{cx - 40, py + 52, 50, 40}, "+")) {
-        bidValue_ = std::min(160, bidValue_ + 10);
-    }
-    if (ui::button(Rectangle{cx + 30, py + 52, 100, 40}, "Capot")) {
-        bidValue_ = kCoincheCapot;
+    text(valueName(bidValue_), vx + 150, y + 50, bidValue_ >= kCoincheCapot ? 50.0f : 62.0f, theme::kGold, Face::Title,
+         Align::Center);
+    if (button({vx + 240, y + 28, 60, 112}, "+", bidValue_ < kCoincheCapot, Style::Secondary, 40)) {
+        bidValue_ = bidValue_ >= 160 ? kCoincheCapot : bidValue_ + 10;
     }
 
-    const bool higher = s.contractTaker == 0xFF || bidValue_ > s.contractValue;
+    const bool higher = !taken || bidValue_ > s.contractValue;
     const bool canAnnounce = bidSuit_ != Suit::None && s.contractMult == 1 && higher;
-    if (ui::button(Rectangle{cx - 230, py + 104, 200, 46}, "Annoncer", canAnnounce)) {
-        sendBid(BidAction::Kind::Take, bidSuit_, bidValue_);
+    const std::string call = canAnnounce ? "Annoncer " + valueName(bidValue_) + " " + suitName(bidSuit_)
+                             : bidSuit_ == Suit::None ? "Choisissez une couleur" : "Annonce impossible";
+    const bool canCoinche = taken && s.contractMult == 1 && !ours;
+    const bool canSur = taken && s.contractMult == 2 && ours;
+    const bool third = canCoinche || canSur;
+    const float mainW = third ? 372.0f : 500.0f;
+    if (button({cx - 372, y + 168, mainW, 82}, call, canAnnounce, Style::Primary, 28)) {
+        bid(BidAction::Kind::Take, bidSuit_, bidValue_);
+        bidSuit_ = Suit::None;
+        bidValue_ = 80;
     }
-    if (ui::button(Rectangle{cx - 20, py + 104, 120, 46}, "Passer")) {
-        sendBid(BidAction::Kind::Pass);
+    if (button({cx - 372 + mainW + 14, y + 168, third ? 150.0f : 230.0f, 82}, "Passer", true, Style::Secondary, 28)) {
+        bid(BidAction::Kind::Pass);
     }
-    const bool canCoinche = s.contractTaker != 0xFF && s.contractMult == 1 && !mine;
-    const bool canSur = s.contractTaker != 0xFF && s.contractMult == 2 && mine;
-    if (canCoinche && ui::button(Rectangle{cx + 110, py + 104, 130, 46}, "Coincher")) {
-        sendBid(BidAction::Kind::Coinche);
+    if (third && button({cx - 372 + mainW + 178, y + 168, 194, 82}, canSur ? "Surcoincher" : "Coincher", true,
+                        Style::Danger, 28)) {
+        bid(canSur ? BidAction::Kind::Surcoinche : BidAction::Kind::Coinche);
     }
-    if (canSur && ui::button(Rectangle{cx + 110, py + 104, 150, 46}, "Surcoincher")) {
-        sendBid(BidAction::Kind::Surcoinche);
+}
+
+void GameScene::drawRoundResult(AppContext& ctx) {
+    const auto& round = ctx.table.roundResult();
+    if (!round) {
+        return;
+    }
+    const ClientState& s = ctx.state;
+    const auto age = static_cast<float>(ctx.table.roundResultAge());
+    const float in = std::clamp(age * 4.0f, 0.0f, 1.0f);
+    const float cx = ui::width() / 2;
+    const float y = 300 + 30 * (1 - in) * (1 - in);
+    const bool a = s.yourSeat % 2 == 0;
+    const int us = a ? round->deltaA : round->deltaB;
+    const int them = a ? round->deltaB : round->deltaA;
+
+    panel({cx - 330, y, 660, 330}, 28, in, true);
+    text(us > them ? "Donne gagnée" : (us < them ? "Donne perdue" : "Donne nulle"), cx, y + 34, 56, theme::kText,
+         Face::Title, Align::Center);
+    line(cx - 200, y + 112, cx + 200);
+    const float count = std::clamp((age - 0.25f) / 0.8f, 0.0f, 1.0f);
+    const int deltas[2] = {us, them};
+    const int totals[2] = {a ? round->totalA : round->totalB, a ? round->totalB : round->totalA};
+    const char* names[2] = {"NOUS", "EUX"};
+    for (int i = 0; i < 2; ++i) {
+        const float px0 = cx - 150 + 300 * static_cast<float>(i);
+        label(names[i], px0, y + 134, 20, i == 0 ? theme::kGold : theme::kTextDim, Align::Center);
+        text("+" + std::to_string(static_cast<int>(std::lround(static_cast<float>(deltas[i]) * count))), px0, y + 158, 72,
+             theme::kText, Face::Title, Align::Center);
+        text("Total " + std::to_string(totals[i]), px0, y + 240, 24, theme::kTextDim, Face::Book, Align::Center);
+    }
+    if (age > 1.2f && !s.matchOver) {
+        text("Cliquez pour continuer", cx, y + 284, 21, fade(theme::kTextDim, 0.8f), Face::Book, Align::Center);
+    }
+    if (input().pressed && age > 0.5f) {
+        ctx.table.skipPause();
+    }
+}
+
+void GameScene::drawMatchOver(AppContext& ctx) {
+    ClientState& s = ctx.state;
+    if (!s.matchOver || !ctx.table.settled()) {
+        return;
+    }
+    const bool won = s.winningTeam == s.yourSeat % 2;
+    const float cx = ui::width() / 2;
+    panel({cx - 390, 270, 780, 400}, 30, 1.0f, true);
+    text(won ? "Victoire !" : "Défaite", cx, 300, 104, won ? theme::kGold : theme::kText, Face::Title, Align::Center);
+    text(won ? "La table est à vous." : "La revanche vous attend.", cx, 420, 28, theme::kTextDim, Face::Book, Align::Center);
+    const bool a = s.yourSeat % 2 == 0;
+    text(std::to_string(a ? s.scoreA : s.scoreB) + " – " + std::to_string(a ? s.scoreB : s.scoreA), cx, 464, 64,
+         theme::kText, Face::Title, Align::Center);
+    if (button({cx - 330, 570, 320, 66}, "Rejouer", waiting_ <= 0.0f, Style::Primary, 30)) {
+        waiting_ = 2.0f;
+        ctx.net.send(net::pack(net::StartGameMsg{.mode = s.mode}));
+    }
+    if (button({cx + 10, 570, 320, 66}, "Quitter la table", true, Style::Secondary, 28)) {
+        ctx.net.close();
+        s = ClientState{}; // forget this match before reconnecting
+        ctx.table.reset();
+        ctx.next = SceneId::MainMenu;
     }
 }
 

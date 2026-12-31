@@ -11,6 +11,12 @@ class MainMenuScene final : public Scene {
 public:
     void run(AppContext& ctx) override;
 
+    /// Prefills the server fields (command line `--server host:port`).
+    void setServer(const std::string& host, const std::string& port) {
+        host_.text = host;
+        port_.text = port;
+    }
+
 private:
     ui::TextField name_{.text = "Julien"};
     ui::TextField host_{.text = "127.0.0.1"};

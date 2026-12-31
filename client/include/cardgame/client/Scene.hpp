@@ -4,6 +4,8 @@
 
 #include "cardgame/client/ClientState.hpp"
 #include "cardgame/client/NetworkClient.hpp"
+#include "cardgame/client/TableView.hpp"
+#include "cardgame/client/gfx/Renderer.hpp"
 
 namespace cardgame::client {
 
@@ -14,6 +16,8 @@ enum class SceneId { MainMenu, Lobby, Game };
 struct AppContext {
     NetworkClient& net;
     ClientState& state;
+    TableView& table;          ///< the 3D table; scenes only draw the interface over it
+    gfx::Renderer& renderer;
     std::optional<SceneId> next;
     bool quit{false};
     bool autoPlay{false};      ///< self-driving demo/test mode (no user input needed)
@@ -21,8 +25,8 @@ struct AppContext {
 };
 
 /// A full-screen UI state (menu, lobby, table). Immediate-mode: `run` is called
-/// once per frame inside BeginDrawing/EndDrawing and both handles input (through
-/// widgets that report clicks) and renders the model.
+/// once per frame, after the 3D table was drawn, and both handles input (through
+/// widgets that report clicks) and draws the interface on top.
 class Scene {
 public:
     virtual ~Scene() = default;

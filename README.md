@@ -1,6 +1,6 @@
 # Belote / Coinche en ligne
 
-Jeu de cartes multijoueur en **C++20** : client graphique **Raylib**, serveur **TCP Asio**
+Jeu de cartes multijoueur en **C++20** : client **3D Raylib**, serveur **TCP Asio**
 faisant autorité. Un seul moteur, partagé entre les jeux, conçu pour aller de la
 **Belote** à la **Coinche** (et plus tard au **Tarot**) **sans duplication**.
 
@@ -15,6 +15,7 @@ faisant autorité. Un seul moteur, partagé entre les jeux, conçu pour aller de
 - [Compilation](#compilation)
 - [Lancer une partie](#lancer-une-partie)
 - [Jouer avec des amis](#jouer-avec-des-amis)
+- [Modifier les graphismes](#modifier-les-graphismes)
 - [Tests](#tests)
 - [Organisation du dépôt](#organisation-du-dépôt)
 - [Limites connues & pistes](#limites-connues--pistes)
@@ -34,7 +35,12 @@ faisant autorité. Un seul moteur, partagé entre les jeux, conçu pour aller de
   client uniquement pour le confort visuel).
 - **Jusqu'à 4 joueurs humains** ; les sièges vides sont tenus par des **bots**. Si
   un joueur se déconnecte en cours de partie, un bot reprend son siège.
-- **Interface immédiate** dessinée à la main (cartes procédurales, aucune image).
+- **Table en 3D** dans une brasserie parisienne modélisée avec **Blender** : éclairage
+  précalculé, ombres douces, reflets sur le vernis, dorures métallisées, cartes
+  dessinées pour le jeu, distribution et plis animés.
+- **Léger** : 3 à 9 ms par image en 1080p sur un Intel Iris Xe intégré, selon sa
+  fréquence du moment ; un rendu « Léger » est proposé au menu (`--light` coupe en
+  plus l'anticrénelage : environ deux fois moins de travail).
 - **Mode démo auto-piloté** (`--auto`) pour voir une partie se jouer seule.
 
 ## Architecture
@@ -69,8 +75,11 @@ Points clés :
   `Bid{kind,suit,value}`, `GameState`, `RoundResult`, `MatchResult`, etc.
 - **`server/`** — un seul `io_context` (donc aucun verrou) ; `GameServer` détient
   une table, place les humains, complète avec des bots, fait enchérir/jouer les bots.
-- **`client/`** — boucle de rendu mono-thread qui pompe Asio sans bloquer ; scènes
-  immédiates `MainMenu` → `Lobby` (choix Belote/Coinche) → `Game` (enchère puis table).
+- **`client/`** — boucle de rendu mono-thread qui pompe Asio sans bloquer. Trois couches :
+  - `TableView`, le « metteur en scène » : met les paquets du serveur en file et les
+    applique un par un au rythme des animations (les bots répondent en rafale) ;
+  - `gfx/Renderer` : la salle, les cartes, les ombres et les reflets ;
+  - les scènes `MainMenu` → `Lobby` → `Game`, qui ne dessinent que l'interface.
 
 ## Compilation
 
@@ -170,6 +179,32 @@ avec le **runtime MSVC lié en statique** — le `.exe` est **autonome**, aucune
 > pas d'IP publique. Astuce : avec **MagicDNS** activé, l'hôte est joignable par un
 > nom stable (ex. `mon-pc`) au lieu de l'IP.
 
+### Options du client
+
+| Option                    | Effet                                                    |
+|---------------------------|----------------------------------------------------------|
+| `--server hôte:port`      | préremplit l'adresse du serveur                          |
+| `--light`                 | rendu allégé, sans anticrénelage                         |
+| `--size 1920x1080`        | taille de la fenêtre (F11 : plein écran)                 |
+| `--auto` `[--coinche]`    | partie auto-pilotée                                      |
+| `--script "…"` `--speed N`| fenêtre cachée pilotée par script, captures d'écran (voir `DevScript.hpp`) |
+
+## Modifier les graphismes
+
+Les sources sont dans `client/art/`, les fichiers produits dans `client/assets/`. Ces
+derniers sont versionnés et **intégrés à l'exécutable** : ni Blender ni Chromium ne sont
+nécessaires pour compiler ou jouer.
+
+- `cards.py` — les 32 cartes et le dos, en SVG, avec un masque de dorure séparé ;
+- `scene.py` — la salle, la table et les accessoires ; Blender y cuit l'éclairage ;
+- `salon.blend` — la même scène, à ouvrir dans Blender pour l'explorer (elle est
+  réécrite par `scene.py` : une retouche durable se fait dans le script).
+
+```bash
+client/art/build_assets.sh cards   # cartes seules (quelques secondes)
+client/art/build_assets.sh scene   # salle et éclairage (~1 min sur GPU)
+```
+
 ## Tests
 
 ```bash
@@ -196,7 +231,9 @@ common/      moteur générique + jeux (C++ pur, sans dépendance)
   games/GameMode.hpp   sélection du mode (makeTable / botBid)
 protocol/    encodage binaire + messages réseau
 server/      GameServer (Asio) + belote_server ; tools/ (client headless)
-client/      belote_client (Raylib) : scènes, rendu des cartes, réseau
+client/      belote_client (Raylib) : mise en scène, rendu 3D, interface, réseau
+  art/         sources graphiques (Blender, SVG)
+  assets/      modèles, textures, shaders et polices intégrés à l'exécutable
 ```
 
 ## Limites connues & pistes

@@ -49,7 +49,7 @@ struct ClientState {
     bool matchOver{false};
     int winningTeam{0};
     std::string status;             ///< last transient notice (rejections, errors…)
-    std::vector<std::string> log;   ///< rolling event log / chat
+    std::vector<std::string> log;   ///< rolling chat log
 
     /// Applies one server packet to the model.
     void apply(const net::Packet& packet);

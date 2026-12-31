@@ -1,0 +1,33 @@
+# Links every file under client/assets into the target. GCC/Clang use `.incbin`,
+# Windows uses RCDATA resources: both are instantaneous, unlike giant C arrays.
+function(embed_assets target dir)
+    file(GLOB_RECURSE files RELATIVE ${dir} CONFIGURE_DEPENDS
+        ${dir}/*.png ${dir}/*.jpg ${dir}/*.blm ${dir}/*.ttf ${dir}/*.vs ${dir}/*.fs ${dir}/*.glsl)
+    list(SORT files)
+    set(decls "")
+    set(table "")
+    set(rc "")
+    set(deps "")
+    set(i 0)
+    foreach(f IN LISTS files)
+        string(APPEND decls "ASSET(${i}, \"${dir}/${f}\")\n")
+        string(APPEND table "    ENTRY(${i}, \"${f}\"),\n")
+        string(APPEND rc "ASSET_${i} BELOTE_ASSET \"${dir}/${f}\"\n")
+        list(APPEND deps ${dir}/${f})
+        math(EXPR i "${i} + 1")
+    endforeach()
+
+    set(gen ${CMAKE_CURRENT_BINARY_DIR}/generated)
+    file(CONFIGURE OUTPUT ${gen}/assets_table.inc CONTENT "${table}" @ONLY)
+    target_include_directories(${target} PRIVATE ${gen})
+    if(WIN32)
+        file(CONFIGURE OUTPUT ${gen}/assets_decls.inc CONTENT "" @ONLY)
+        file(CONFIGURE OUTPUT ${gen}/assets.rc CONTENT "${rc}" @ONLY)
+        target_sources(${target} PRIVATE ${gen}/assets.rc)
+        set_source_files_properties(${gen}/assets.rc PROPERTIES OBJECT_DEPENDS "${deps}")
+    else()
+        file(CONFIGURE OUTPUT ${gen}/assets_decls.inc CONTENT "${decls}" @ONLY)
+        set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/gfx/Assets.cpp
+            PROPERTIES OBJECT_DEPENDS "${deps};${gen}/assets_decls.inc;${gen}/assets_table.inc")
+    endif()
+endfunction()
