@@ -34,3 +34,6 @@ compile_commands.json
 # ---- OS cruft ----
 .DS_Store
 Thumbs.db
+
+# ---- Blender backups ----
+*.blend1

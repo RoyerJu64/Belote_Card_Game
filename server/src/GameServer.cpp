@@ -78,6 +78,13 @@ void GameServer::onClose(const Session::Ptr& session) {
         seats_[static_cast<std::size_t>(seat)].reset();
         std::cout << "Siège " << seat << " déconnecté\n";
 
+        // Nobody left to play for: drop the match so the next visitors find a
+        // fresh lobby instead of a table full of bots.
+        if (!anyHumanSeated()) {
+            resetToLobby();
+            return;
+        }
+
         // Keep an in-progress match alive by handing the seat to a bot.
         if (table_.phase() == GamePhase::Playing || table_.phase() == GamePhase::RoundOver ||
             table_.phase() == GamePhase::Bidding) {
@@ -121,7 +128,8 @@ void GameServer::handleStart(const Session::Ptr& session, const net::StartGameMs
         session->send(net::pack(net::ServerErrorMsg{.reason = "join a seat first"}));
         return;
     }
-    if (table_.phase() != GamePhase::Lobby) {
+    // A finished match can be followed by another one without reconnecting.
+    if (table_.phase() != GamePhase::Lobby && table_.phase() != GamePhase::MatchOver) {
         session->send(net::pack(net::ServerErrorMsg{.reason = "game already started"}));
         return;
     }
@@ -140,6 +148,7 @@ void GameServer::handleStart(const Session::Ptr& session, const net::StartGameMs
     std::cout << "Démarrage en mode " << (mode_ == GameMode::Coinche ? "Coinche" : "Belote")
               << "\n";
     fillEmptySeatsWithBots();
+    broadcastLobby(); // the bots' names
     table_.startRound(rng_);
     broadcastState();
     pump();
@@ -175,6 +184,7 @@ void GameServer::handleBid(const Session::Ptr& session, const net::BidMsg& msg) 
         session->send(net::pack(net::MoveRejectedMsg{.reason = result.reason}));
         return;
     }
+    announceBid(static_cast<PlayerId>(seat), action);
     broadcastState();
     pump();
 }
@@ -215,7 +225,9 @@ void GameServer::pump() {
                 }
                 const BidAction action = botBid(mode_, table_.auction(), table_.players());
                 const BidResult r = table_.applyBid(bidder, action);
-                static_cast<void>(r);
+                if (r.accepted) {
+                    announceBid(bidder, action);
+                }
                 broadcastState();
                 break;
             }
@@ -234,7 +246,36 @@ void GameServer::pump() {
     }
 }
 
+void GameServer::resetToLobby() {
+    seatIsBot_.fill(false);
+    for (auto& bot : bots_) {
+        bot.reset();
+    }
+    names_.fill({});
+    table_ = makeTable(mode_, targetScore_);
+}
+
+bool GameServer::anyHumanSeated() const {
+    return std::any_of(seats_.begin(), seats_.end(),
+                       [](const Session::Ptr& s) { return static_cast<bool>(s); });
+}
+
+void GameServer::announceBid(PlayerId seat, const BidAction& action) {
+    broadcast(net::pack(net::BidMadeMsg{.seat = static_cast<std::uint8_t>(seat),
+                                        .kind = static_cast<std::uint8_t>(action.kind),
+                                        .suit = static_cast<std::uint8_t>(action.suit),
+                                        .value = action.value}));
+}
+
 void GameServer::afterMove(const ApplyResult& result) {
+    // The table clears the trick as soon as it is complete, so the snapshot below
+    // no longer holds the fourth card: announce the whole trick first.
+    if (result.trickCompleted) {
+        const CompletedTrick& done = table_.completedTricks().back();
+        broadcast(net::pack(net::TrickWonMsg{.winner = static_cast<std::uint8_t>(done.winner),
+                                             .points = done.points,
+                                             .plays = done.trick.plays()}));
+    }
     broadcastState();
     if (result.roundCompleted) {
         const auto& delta = table_.lastRoundDelta();

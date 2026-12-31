@@ -42,6 +42,9 @@ private:
 
     // Game progression
     void fillEmptySeatsWithBots();
+    void resetToLobby();         ///< frees the bot seats and waits for a new match
+    [[nodiscard]] bool anyHumanSeated() const;
+    void announceBid(PlayerId seat, const BidAction& action);
     void pump();                 ///< auto-plays bots and round transitions
     void afterMove(const ApplyResult& result);
 

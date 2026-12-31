@@ -60,13 +60,13 @@ void ClientState::apply(const net::Packet& packet) {
             contractTaker = msg.contractTaker;
             contractValue = msg.contractValue;
             contractMult = msg.contractMult;
+            status.clear();
+            if (bidding()) {
+                matchOver = false; // a rematch has begun
+            }
             break;
         }
         case MessageType::RoundResult: {
-            const auto msg = unpack<RoundResultMsg>(packet);
-            pushLog(log, "Donne : A+" + std::to_string(msg.deltaA) + "  B+" +
-                             std::to_string(msg.deltaB) + "   (total " + std::to_string(msg.totalA) +
-                             " / " + std::to_string(msg.totalB) + ")");
             status.clear();
             break;
         }
@@ -74,8 +74,6 @@ void ClientState::apply(const net::Packet& packet) {
             const auto msg = unpack<MatchResultMsg>(packet);
             matchOver = true;
             winningTeam = msg.winningTeam;
-            pushLog(log, std::string{"Match termine : equipe "} + (msg.winningTeam == 0 ? "A" : "B") +
-                             " gagne");
             break;
         }
         case MessageType::ChatBroadcast: {
@@ -84,7 +82,7 @@ void ClientState::apply(const net::Packet& packet) {
             break;
         }
         case MessageType::MoveRejected: {
-            status = "Coup refuse : " + unpack<MoveRejectedMsg>(packet).reason;
+            status = "Coup refusé : " + unpack<MoveRejectedMsg>(packet).reason;
             break;
         }
         case MessageType::ServerError: {

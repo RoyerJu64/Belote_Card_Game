@@ -148,6 +148,29 @@ struct ServerErrorMsg {
     static ServerErrorMsg read(BinaryReader& r);
 };
 
+/// A completed trick, all four cards included. Snapshots only ever show the
+/// table *after* the trick was cleared, so this is the only place a client can
+/// learn the last card played and who took it (needed to animate both).
+struct TrickWonMsg {
+    static constexpr MessageType kType = MessageType::TrickWon;
+    std::uint8_t winner{0};
+    std::int32_t points{0};
+    std::vector<PlayedCard> plays;
+    void write(BinaryWriter& w) const;
+    static TrickWonMsg read(BinaryReader& r);
+};
+
+/// An auction action the server accepted (passes included), for display only.
+struct BidMadeMsg {
+    static constexpr MessageType kType = MessageType::BidMade;
+    std::uint8_t seat{0};
+    std::uint8_t kind{0};  ///< BidAction::Kind
+    std::uint8_t suit{0};
+    std::int32_t value{0};
+    void write(BinaryWriter& w) const;
+    static BidMadeMsg read(BinaryReader& r);
+};
+
 // ---- Packet conversion helpers ----
 
 template <class M>
