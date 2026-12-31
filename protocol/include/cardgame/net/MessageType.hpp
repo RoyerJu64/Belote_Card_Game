@@ -23,6 +23,8 @@ enum class MessageType : std::uint16_t {
     MatchResult  = 105, ///< { u8 winningTeam, i32 totalA, totalB }
     ChatBroadcast = 106, ///< { string from, string text }
     ServerError  = 107, ///< { string reason }
+    TrickWon     = 108, ///< { u8 winner, i32 points, plays } — sent before the cleared GameState
+    BidMade      = 109, ///< { u8 seat, u8 kind, u8 suit, i32 value } — an accepted auction action
 };
 
 } // namespace cardgame::net

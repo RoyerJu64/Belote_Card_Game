@@ -95,6 +95,10 @@ public:
     [[nodiscard]] PlayerId currentPlayer() const noexcept { return currentPlayer_; }
     [[nodiscard]] const std::vector<Player>& players() const noexcept { return players_; }
     [[nodiscard]] const Trick& currentTrick() const noexcept { return currentTrick_; }
+    /// Tricks completed so far in the current deal (reset when the next one starts).
+    [[nodiscard]] const std::vector<CompletedTrick>& completedTricks() const noexcept {
+        return roundOutcome_.tricks;
+    }
     [[nodiscard]] const std::array<int, 2>& matchScore() const noexcept { return matchScore_; }
     [[nodiscard]] const std::array<int, 2>& lastRoundDelta() const noexcept {
         return lastRoundDelta_;

@@ -85,6 +85,24 @@ void testMessageRoundTrip() {
     CHECK(back.scoreA == 90 && back.scoreB == 72);
 }
 
+void testTableEventsRoundTrip() {
+    TrickWonMsg won;
+    won.winner = 2;
+    won.points = 34;
+    won.plays = {PlayedCard{0, Card{Suit::Hearts, 7}}, PlayedCard{1, Card{Suit::Hearts, 10}},
+                 PlayedCard{2, Card{Suit::Spades, 11}}, PlayedCard{3, Card{Suit::Hearts, 1}}};
+    const Packet wonPacket = pack(won);
+    CHECK(wonPacket.type == MessageType::TrickWon);
+    const TrickWonMsg wonBack = unpack<TrickWonMsg>(wonPacket);
+    CHECK(wonBack.winner == 2 && wonBack.points == 34);
+    CHECK(wonBack.plays == won.plays);
+
+    const Packet bidPacket = pack(BidMadeMsg{.seat = 3, .kind = 1, .suit = 2, .value = 110});
+    CHECK(bidPacket.type == MessageType::BidMade);
+    const BidMadeMsg bidBack = unpack<BidMadeMsg>(bidPacket);
+    CHECK(bidBack.seat == 3 && bidBack.kind == 1 && bidBack.suit == 2 && bidBack.value == 110);
+}
+
 // The TCP stream delivers bytes in arbitrary chunks; the parser must wait for a
 // complete frame and report exactly how much it consumed.
 void testFramingStream() {
@@ -118,6 +136,7 @@ int main() {
     try {
         testPrimitivesRoundTrip();
         testMessageRoundTrip();
+        testTableEventsRoundTrip();
         testFramingStream();
     } catch (const std::exception& e) {
         std::cerr << "Protocole : ECHEC — " << e.what() << '\n';

@@ -175,4 +175,43 @@ ServerErrorMsg ServerErrorMsg::read(BinaryReader& r) {
     return ServerErrorMsg{.reason = r.str()};
 }
 
+void TrickWonMsg::write(BinaryWriter& w) const {
+    w.u8(winner);
+    w.i32(points);
+    w.u8(static_cast<std::uint8_t>(plays.size()));
+    for (const PlayedCard& p : plays) {
+        w.u8(p.player);
+        w.card(p.card);
+    }
+}
+TrickWonMsg TrickWonMsg::read(BinaryReader& r) {
+    TrickWonMsg msg;
+    msg.winner = r.u8();
+    msg.points = r.i32();
+    const std::uint8_t count = r.u8();
+    msg.plays.reserve(count);
+    for (std::uint8_t i = 0; i < count; ++i) {
+        PlayedCard p;
+        p.player = r.u8();
+        p.card = r.card();
+        msg.plays.push_back(p);
+    }
+    return msg;
+}
+
+void BidMadeMsg::write(BinaryWriter& w) const {
+    w.u8(seat);
+    w.u8(kind);
+    w.u8(suit);
+    w.i32(value);
+}
+BidMadeMsg BidMadeMsg::read(BinaryReader& r) {
+    BidMadeMsg msg;
+    msg.seat = r.u8();
+    msg.kind = r.u8();
+    msg.suit = r.u8();
+    msg.value = r.i32();
+    return msg;
+}
+
 } // namespace cardgame::net
